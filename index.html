@@ -6,13 +6,23 @@
 <meta name="theme-color" content="#000000">
 <title>I LOVE YOU · typographic particle reveal</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; -webkit-tap-highlight-color: transparent; }
-  canvas#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; background: #000; }
-  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; z-index: 10; cursor: pointer; transition: opacity .5s; }
+  html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #fff;
+               -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+               overscroll-behavior: none; touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+  canvas#gl { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; display: block; background: #000; touch-action: none; }
+  #overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; background: #000; z-index: 10; cursor: pointer; transition: opacity .5s; }
   #overlay.hide { opacity: 0; pointer-events: none; }
-  #overlay p { margin: 0; font-size: 12px; letter-spacing: .4em; opacity: .55; text-transform: uppercase; }
-  #panel { position: fixed; top: 12px; left: 12px; z-index: 20; background: rgba(0,0,0,.72); border: 1px solid rgba(255,255,255,.12); border-radius: 8px;
-           padding: 10px 12px; font-size: 12px; width: 230px; backdrop-filter: blur(6px); transition: opacity .3s; }
+  #overlay p { margin: 0; font-size: 12px; letter-spacing: .4em; opacity: .55; text-transform: uppercase; text-align: center; padding: 0 16px; }
+  #overlay #prep { position: absolute; bottom: max(40px, calc(env(safe-area-inset-bottom) + 24px)); font-size: 10px; opacity: .35; letter-spacing: .25em; }
+  #panel { position: fixed; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); z-index: 20; background: rgba(0,0,0,.72);
+           border: 1px solid rgba(255,255,255,.12); border-radius: 8px; padding: 10px 12px; font-size: 12px; width: 230px; box-sizing: border-box;
+           -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); transition: opacity .3s; }
+  @media (max-width: 520px) {            /* phones: centred, full-width, bigger touch targets */
+    #panel { left: 50%; transform: translateX(-50%); width: calc(100vw - 24px); max-width: 380px; font-size: 13px; padding: 10px 14px; }
+    #panel label { grid-template-columns: 82px 1fr 34px; margin: 8px 0; }
+    #panel button { padding: 10px 4px; font-size: 13px; }
+  }
+  @media (hover: none) { #tip { display: none; } }   /* touch devices: no keyboard tips */
   #panel.hide { opacity: 0; pointer-events: none; }
   #panel label { display: grid; grid-template-columns: 70px 1fr 34px; align-items: center; gap: 6px; margin: 5px 0; opacity: .9; }
   #panel input[type=range] { width: 100%; accent-color: #fff; }
@@ -22,13 +32,14 @@
   #panel button.ghost { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.35); }
   #status { margin-top: 8px; font-size: 11px; opacity: .7; min-height: 14px; word-break: break-all; }
   #status a { color: #fff; }
-  #tip { position: fixed; bottom: 10px; right: 12px; font-size: 10px; letter-spacing: .25em; opacity: .3; z-index: 20; }
-  video { display: none; }
+  #tip { position: fixed; bottom: max(10px, env(safe-area-inset-bottom)); right: max(12px, env(safe-area-inset-right)); font-size: 10px; letter-spacing: .25em; opacity: .3; z-index: 20; }
+  /* hidden but still "rendered": iOS Safari won't decode frames of display:none videos */
+  video, audio { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
-<div id="overlay"><p>click to start</p><p id="prep" style="position:absolute;bottom:40px;font-size:10px;opacity:.35"></p></div>
+<div id="overlay"><p id="ovText">tap to start</p><p id="prep"></p></div>
 <div id="panel">
   <label>Size <input id="size" type="range" min="12" max="64" step="1" value="22"><span id="sizeV">22</span></label>
   <label>Density <input id="density" type="range" min="0.6" max="2.4" step="0.05" value="1.0"><span id="densityV">1.0</span></label>
@@ -59,7 +70,8 @@ const CFG = {
   density:+(q.get('density') || 1.0),    // row spacing factor (1 = rows touch)
   bright: +(q.get('bright') || 1.2),
   speed:  +(q.get('speed') || 1.0),
-  crop:   (q.get('crop') || '0.31,0.70').split(',').map(Number),   // vertical slice of the clip (eyes). "0,1" = whole frame
+  crop:   (q.get('crop') || '0.31,0.70').split(',').map(Number),   // vertical slice of the clip; auto-fitted to the screen unless ?crop= is given
+  cropFixed: !!q.get('crop'),
   start:  +(q.get('start') || 4.6),      // seconds trimmed from the clip start
   color:  q.get('color') || 'ffffff',    // used by colors=mono
   colors: q.get('colors') || 'video',    // video (real colours) | rainbow | mono
@@ -75,7 +87,8 @@ const $ = id => document.getElementById(id);
 const vidA = $('vid'), vidB = $('vid2');     // two players take turns so the loop never pauses on a seek
 let video = vidA;
 const canvas = $('gl'), overlay = $('overlay'), panel = $('panel'), status = $('status');
-const gl = canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+const GLOPTS = { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
+const gl = canvas.getContext('webgl', GLOPTS) || canvas.getContext('experimental-webgl', GLOPTS);
 if (!gl) { overlay.innerHTML = '<p>WebGL not available</p>'; throw new Error('no webgl'); }
 
 /* ---------- seeded random (export reproduces the preview exactly) ---------- */
@@ -197,9 +210,17 @@ function layout(w, h, dpr){
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.uniform2f(loc.res, W, H);
   const vw = video.videoWidth || 478, vh = video.videoHeight || 850;
+  // fit the slice of the (portrait) clip to the screen: wide screens show the eye band,
+  // tall screens (phones in portrait) show more of the frame, up to the full video
+  if (!CFG.cropFixed){
+    const span = Math.min(1, Math.max(0.39, vw / (vh * (W / H))));
+    const c0 = Math.min(1 - span, Math.max(0, 0.505 - span/2));
+    CFG.crop = [c0, c0 + span];
+  }
   const bandAspect = vw / (vh*(CFG.crop[1]-CFG.crop[0]));
-  const bandW = Math.min(W*0.94, H*0.94*bandAspect), bandH = bandW/bandAspect;
-  cols = Math.max(8, Math.round(bandW / CFG.size));
+  const bandW = Math.min(W*0.96, H*0.96*bandAspect), bandH = bandW/bandAspect;
+  // at least 56 texts across, so a phone gets the same detail as a laptop
+  cols = Math.max(56, Math.round(bandW / CFG.size));
   pw = bandW / cols; ph = pw / 4;
   rows = Math.max(4, Math.round(bandH / (ph*CFG.density)));
   rowPitch = bandH / rows;
@@ -211,6 +232,7 @@ function layout(w, h, dpr){
   posStatic = false; posDirty = true;
   for (let i=0;i<N;i++){ const c = i % cols, r = (i/cols)|0; tx[i] = gx0 + (c + (r & 1)*0.5 - 0.25)*pw; ty[i] = gy0 + r*rowPitch; }   // brick offset
   computeBigWord();
+  if (!exporting) ensureCapture();
 }
 
 /* ---------- ending: one large "I LOVE YOU" spelled by the small texts ---------- */
@@ -220,12 +242,15 @@ function computeBigWord(){
   const c = document.createElement('canvas'); c.width = Math.ceil(W); c.height = Math.ceil(H);
   const x = c.getContext('2d', { willReadFrequently: true });
   x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-  let fs = Math.min(H*0.42, W*0.3);
-  const font = s => `900 ${s}px "Arial Black", "Segoe UI Black", Impact, sans-serif`;
+  // wide screens: one line; tall screens (phones): one word per line, so the word stays big and readable
+  const lines = W / H < 1 ? CFG.text.split(/\s+/) : [CFG.text];
+  const font = s => `900 ${s}px "Arial Black", "Segoe UI Black", Impact, Roboto, sans-serif`;
+  let fs = Math.min(H*0.8 / (lines.length*1.08), W*0.3);
   x.font = font(fs);
-  const w = x.measureText(CFG.text).width;
-  if (w > W*0.9){ fs *= W*0.9 / w; x.font = font(fs); }
-  x.fillText(CFG.text, W/2, H/2);
+  const widest = Math.max(...lines.map(l => x.measureText(l).width));
+  if (widest > W*0.88){ fs *= W*0.88 / widest; x.font = font(fs); }
+  const lh = fs*1.08, y0 = H/2 - lh*(lines.length - 1)/2;
+  lines.forEach((l, k) => x.fillText(l, W/2, y0 + k*lh));
   const d = x.getImageData(0, 0, c.width, c.height).data;
   const pts = [];
   const nRows = Math.floor(H / rowPitch);
@@ -243,9 +268,22 @@ function computeBigWord(){
   for (let n=0;n<count;n++){ const i = order[n]; bx[i] = pts[n*2]; by[i] = pts[n*2+1]; bOn[i] = 1; }
   for (let n=count;n<N;n++){ const i = order[n]; bx[i] = tx[i]; by[i] = ty[i]; }   // unused texts fade where they are
 }
-// render above screen resolution (supersampled) so the tiny texts stay crisp
-function liveLayout(){ layout(window.innerWidth, window.innerHeight, Math.min(Math.max((window.devicePixelRatio || 1) * 1.25, 1.5), 2)); }
-window.addEventListener('resize', () => { if (!exporting) liveLayout(); });
+// render at the screen's real pixel density (up to 3x on phones) so the tiny texts stay crisp everywhere
+function liveLayout(){ lastW = window.innerWidth; lastH = window.innerHeight; layout(window.innerWidth, window.innerHeight, Math.min(Math.max((window.devicePixelRatio || 1) * 1.25, 1.5), 3)); }
+// mobile browsers resize the viewport when the address bar slides in/out: ignore small height-only changes
+// while playing (the canvas just stretches a little); re-layout on real changes such as rotation
+let lastW = 0, lastH = 0, resizeTimer = 0;
+function onResize(){
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (exporting) return;
+    const w = window.innerWidth, h = window.innerHeight;
+    if (running && w === lastW && Math.abs(h - lastH) / lastH < 0.2) return;
+    lastW = w; lastH = h; liveLayout();
+  }, 150);
+}
+window.addEventListener('resize', onResize);
+window.addEventListener('orientationchange', onResize);
 video.addEventListener('loadedmetadata', () => { if (!exporting) liveLayout(); });
 
 function scatter(){
@@ -272,54 +310,84 @@ const hist = new Uint32Array(64);
 // (exact, nothing can be skipped, like the MP4 export) and kept as a small bitmap of the eye band.
 // Playback then reads these bitmaps on the clock -> no decoder stalls, no frozen frames, seamless loop.
 // Fixed bitmap size, so resizing / fullscreen never invalidates the cache.
-const capFPS = 30, CAP_W = 200, CAP_H = 280;
-let frames = [], capDone = false, capTotal = 0;
+// The captured slice follows the screen (eye band on wide screens, full frame on phones); a rotation that
+// changes the slice starts a fresh capture (playback stays live until it is done).
+const capFPS = 30, CAP_W = 200;
+let frames = [], capDone = false, capTotal = 0, capGen = 0, capCrop = null, capFailed = false;
 const capV = document.createElement('video');
-capV.src = 'video/eye.mp4'; capV.muted = true; capV.preload = 'auto'; capV.playsInline = true;
-const capCan = document.createElement('canvas'); capCan.width = CAP_W; capCan.height = CAP_H;
+capV.muted = true; capV.defaultMuted = true; capV.preload = 'auto'; capV.playsInline = true;
+capV.setAttribute('muted', ''); capV.setAttribute('playsinline', ''); capV.setAttribute('webkit-playsinline', '');
+capV.src = 'video/eye.mp4';
+document.body.appendChild(capV);                                    // in the DOM (hidden): iOS decodes only attached videos
+const capCan = document.createElement('canvas');
 const capCtx = capCan.getContext('2d');
-function seekTo(v, s){
+function seekTo(v, s){                                              // resolves true if the seek really happened
   return new Promise(res => {
-    let done = false; const fin = () => { if (!done){ done = true; v.removeEventListener('seeked', fin); res(); } };
-    v.addEventListener('seeked', fin); v.currentTime = s; setTimeout(fin, 1500);
+    let done = false; const fin = ok => { if (!done){ done = true; v.removeEventListener('seeked', onSeek); res(ok); } };
+    const onSeek = () => fin(true);
+    v.addEventListener('seeked', onSeek); v.currentTime = s; setTimeout(() => fin(v.readyState >= 2), 1500);
   });
 }
-async function captureAll(){
+function ensureCapture(force){
+  const c = CFG.crop;
+  if (!force && capCrop && Math.abs(capCrop[0] - c[0]) < 0.005 && Math.abs(capCrop[1] - c[1]) < 0.005) return;
+  capCrop = c.slice(); capGen++;
+  for (const b of frames) if (b && b.close) b.close();              // free the old bitmaps
+  frames = []; capDone = false; capFailed = false;
+  captureAll(capGen, capCrop).catch(e => { capFailed = true; console.warn('frame cache failed, playing live', e); });
+}
+async function captureAll(gen, crop){
   if (capV.readyState < 1) await new Promise(r => capV.addEventListener('loadedmetadata', r, { once: true }));
+  if (gen !== capGen) return;
   capTotal = Math.max(1, Math.floor((capV.duration - CFG.start) * capFPS));
-  const vw = capV.videoWidth, vh = capV.videoHeight, sy = vh*CFG.crop[0], sh = vh*(CFG.crop[1]-CFG.crop[0]);
-  const snap = () => createImageBitmap(capV, 0, sy, vw, sh, { resizeWidth: CAP_W, resizeHeight: CAP_H, resizeQuality: 'medium' });
-  const progress = () => { const n = frames.filter(Boolean).length; $('prep').textContent = n < capTotal ? `preparing video ${Math.round(n/capTotal*100)}%` : ''; };
+  const vw = capV.videoWidth, vh = capV.videoHeight, sy = vh*crop[0], sh = vh*(crop[1]-crop[0]);
+  // bitmap height grows with the slice (full frame on phones gets more rows), within a sane memory budget
+  const CAP_H = Math.round(Math.min(360, Math.max(280, CAP_W * sh / vw)));
+  capCan.width = CAP_W; capCan.height = CAP_H;
+  const snap = () => {                                              // works on every browser (no resize options needed)
+    capCtx.drawImage(capV, 0, sy, vw, sh, 0, 0, CAP_W, CAP_H);
+    if (window.createImageBitmap) return createImageBitmap(capCan);
+    const c = document.createElement('canvas'); c.width = CAP_W; c.height = CAP_H; c.getContext('2d').drawImage(capCan, 0, 0);
+    return Promise.resolve(c);
+  };
+  const progress = () => { if (gen !== capGen) return; const n = frames.filter(Boolean).length; $('prep').textContent = n < capTotal ? `preparing video ${Math.round(n/capTotal*100)}%` : ''; };
   // pass 1 (fast): play the clip through in the background while the page is still idle, grabbing each shown frame
   if ('requestVideoFrameCallback' in capV){
     await seekTo(capV, CFG.start);
+    if (gen !== capGen) return;
     await new Promise(resolve => {
       let finished = false; const end = () => { if (!finished){ finished = true; capV.pause(); resolve(); } };
       const onFrame = (now, meta) => {
+        if (gen !== capGen){ end(); return; }
         const i = Math.round((meta.mediaTime - CFG.start) * capFPS);
-        if (i >= 0 && i < capTotal && !frames[i]) snap().then(b => { if (!frames[i]) frames[i] = b; });
+        if (i >= 0 && i < capTotal && !frames[i]) snap().then(b => { if (gen === capGen && !frames[i]) frames[i] = b; });
         if (i % 15 === 0) progress();
         if (i >= capTotal - 1) end(); else capV.requestVideoFrameCallback(onFrame);
       };
       capV.requestVideoFrameCallback(onFrame);
       capV.addEventListener('ended', end, { once: true });
       capV.playbackRate = 2;
-      capV.play().catch(end);
+      const p = capV.play(); if (p && p.catch) p.catch(end);
       setTimeout(end, 15000);
     });
     await new Promise(r => setTimeout(r, 100));                     // let the last snapshots land
   }
   // pass 2 (exact): seek to every frame pass 1 missed -> the cache is guaranteed complete
+  let fails = 0;
   for (let i = 0; i < capTotal; i++){
+    if (gen !== capGen) return;
     if (frames[i]) continue;
-    await seekTo(capV, CFG.start + (i + 0.5) / capFPS);
+    const ok = await seekTo(capV, CFG.start + (i + 0.5) / capFPS);
+    if (!ok){ if (++fails >= 3){ capFailed = true; $('prep').textContent = ''; return; } continue; }   // browser won't load video yet (iOS Low Power): retry on tap
+    fails = 0;
     frames[i] = await snap();
     if (i % 10 === 0) progress();
   }
+  if (gen !== capGen) return;
+  for (let i = 0; i < capTotal; i++) if (!frames[i]){ capFailed = true; return; }
   capDone = true;
   $('prep').textContent = '';
 }
-captureAll().catch(e => console.warn('frame cache failed, playing live', e));
 function grabVideo(src){
   if (src){ vctx.drawImage(src, 0, 0, cols, rows); return vctx.getImageData(0, 0, cols, rows).data; }   // cached bitmap
   if (video.readyState < 2) return null;
@@ -476,7 +544,11 @@ function draw(){
 /* ---------- live playback ---------- */
 let running = false, exporting = false, t0 = 0, lastNow = 0, videoStarted = false;
 const music = $('music');
-if (CFG.music) music.src = CFG.audio;
+// song: AAC (.m4a) where supported, MP3 copy otherwise (some Firefox/Linux builds can't play AAC)
+if (CFG.music){
+  if (/\.m4a$/i.test(CFG.audio) && !music.canPlayType('audio/mp4; codecs="mp4a.40.2"') && !music.canPlayType('audio/mp4')) CFG.audio = CFG.audio.replace(/\.m4a$/i, '.mp3');
+  music.src = CFG.audio;
+}
 // A separate song starts on click (delay 0). Only the clip's own track is offset to stay lip-synced.
 const musicDelay = () => CFG.SYNC ? CFG.VS/CFG.speed - CFG.start : 0;
 // Timeline length: until the song ends (the eyes loop meanwhile), otherwise intro + one pass of the clip.
@@ -495,7 +567,16 @@ function musicStart(){
   else { music.currentTime = 0; musicPending = true; }
 }
 function musicStop(){ music.pause(); musicPending = false; }
+// iPhone/Safari only lets media play after a user tap: "unlock" every player inside the tap itself
+function unlockMedia(){
+  for (const v of [vidA, vidB]){ const p = v.play(); if (p && p.then) p.then(() => v.pause()).catch(() => {}); else v.pause(); }
+  if (!capDone && (capFailed || capV.readyState < 2)){              // only if the capture is blocked / not loaded yet
+    const p = capV.play(); if (p && p.then) p.then(() => { if (capFailed) capV.pause(); }).catch(() => {});
+    if (capFailed) setTimeout(() => ensureCapture(true), 50);      // capture was blocked before the tap: retry now
+  }
+}
 function start(){
+  unlockMedia();
   overlay.classList.add('hide'); panel.classList.add('hide');
   liveLayout(); scatter();
   video = vidA;
@@ -515,7 +596,11 @@ function tick(now){
     videoStarted = true;
     if (CFG.SYNC && CFG.music && !music.paused && Math.abs(music.currentTime - CFG.start) > 0.15) music.currentTime = CFG.start;   // resync
   }
-  if (CFG.endT && t >= CFG.endT){ running = false; vidA.pause(); vidB.pause(); musicStop(); }
+  if (CFG.endT && t >= CFG.endT){                                   // finished: offer replay (tap / click anywhere)
+    running = false; vidA.pause(); vidB.pause(); musicStop();
+    $('ovText').textContent = 'tap to replay'; overlay.classList.remove('hide');
+    return;
+  }
   // which clip frame belongs on screen right now (the clip loops until the song ends)
   const clipIdx = videoStarted ? Math.floor((t - CFG.VS) / CFG.speed * capFPS) : 0;
   const want = capTotal ? clipIdx % capTotal : clipIdx;
@@ -597,7 +682,11 @@ $('size').value = CFG.size; $('density').value = CFG.density; $('bright').value 
 $('colors').value = CFG.colors;
 $('colors').onchange = e => { CFG.colors = e.target.value; vr.fill(1); vg.fill(1); vb.fill(1); };
 $('btnStart').onclick = () => { start(); $('btnStart').textContent = 'Replay'; };
-$('btnFull').onclick = () => document.documentElement.requestFullscreen?.().catch(()=>{});
+// fullscreen: standard + older Safari (iPad); iPhone Safari has no page fullscreen, so the button is hidden there
+const fsEl = document.documentElement, fsReq = fsEl.requestFullscreen || fsEl.webkitRequestFullscreen;
+function goFull(){ if (!fsReq || document.fullscreenElement || document.webkitFullscreenElement) return; try { const p = fsReq.call(fsEl); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+if (!fsReq) $('btnFull').style.display = 'none';
+$('btnFull').onclick = goFull;
 $('btnExport').onclick = exportMP4;
 // MP4 export needs the local server (server.js + ffmpeg); on a hosted site (e.g. Vercel) hide it
 const LOCAL = location.protocol === 'file:' || /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
@@ -605,7 +694,7 @@ if (!LOCAL){ $('btnExport').style.display = 'none'; $('aspect').closest('label')
 overlay.addEventListener('click', () => { start(); $('btnStart').textContent = 'Replay'; });
 window.addEventListener('keydown', e => {
   if (e.key === 'h' || e.key === 'H') panel.classList.toggle('hide');
-  if (e.key === 'f' || e.key === 'F') document.documentElement.requestFullscreen?.().catch(()=>{});
+  if (e.key === 'f' || e.key === 'F') goFull();
   if ((e.key === 'r' || e.key === 'R') && !exporting) start();
 });
 liveLayout(); scatter(); draw();

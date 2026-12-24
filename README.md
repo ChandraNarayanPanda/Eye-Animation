@@ -2,7 +2,7 @@
 
 **"I LOVE YOU" typographic particle reveal.** Thousands of tiny "I LOVE YOU" texts fly in from every side of the screen, swirl in a vortex, then spiral into a grid that plays the video of her eyes in real colour, synced to the song. At the end they whirl out and spell one large **I LOVE YOU**.
 
-Pure HTML + WebGL, no build step, no dependencies. Works on laptop and phone.
+Pure HTML + WebGL, no build step, no dependencies. Fully responsive: Android, iPhone, iPad, laptops and 4K screens, in Chrome, Safari, Firefox, Edge and Samsung Internet. Phones in portrait show the full vertical video; wide screens show the eye band.
 
 ## Run online
 
@@ -31,7 +31,7 @@ URL options: `?text=...` `&size=22` `&colors=video|rainbow|mono` `&color=ff3d7f`
 | File | What |
 |---|---|
 | `index.html` | the animation (WebGL) |
-| `video/eye.mp4`, `video/song.m4a` | source clip and song |
+| `video/eye.mp4`, `video/song.m4a`, `video/song.mp3` | source clip and song (MP3 fallback for browsers without AAC) |
 | `server.js`, `web.bat` | local server (video streaming + MP4 export via ffmpeg) |
 | `dots.html` | earlier version: single-colour dots |
 | `play.py`, `dotengine.py`, `render.py`, `run.bat`, `requirements.txt` | Python dot-matrix version (live window / MP4 renderer) |
