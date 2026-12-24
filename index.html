@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>I LOVE YOU · typographic particle reveal</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; -webkit-tap-highlight-color: transparent; }
+  canvas#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; background: #000; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; z-index: 10; cursor: pointer; transition: opacity .5s; }
+  #overlay.hide { opacity: 0; pointer-events: none; }
+  #overlay p { margin: 0; font-size: 12px; letter-spacing: .4em; opacity: .55; text-transform: uppercase; }
+  #panel { position: fixed; top: 12px; left: 12px; z-index: 20; background: rgba(0,0,0,.72); border: 1px solid rgba(255,255,255,.12); border-radius: 8px;
+           padding: 10px 12px; font-size: 12px; width: 230px; backdrop-filter: blur(6px); transition: opacity .3s; }
+  #panel.hide { opacity: 0; pointer-events: none; }
+  #panel label { display: grid; grid-template-columns: 70px 1fr 34px; align-items: center; gap: 6px; margin: 5px 0; opacity: .9; }
+  #panel input[type=range] { width: 100%; accent-color: #fff; }
+  #panel select { background: #111; color: #fff; border: 1px solid #444; border-radius: 4px; font-size: 12px; }
+  #panel .row { display: flex; gap: 6px; margin-top: 8px; }
+  #panel button { flex: 1; background: #fff; color: #000; border: 0; border-radius: 5px; padding: 6px 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  #panel button.ghost { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.35); }
+  #status { margin-top: 8px; font-size: 11px; opacity: .7; min-height: 14px; word-break: break-all; }
+  #status a { color: #fff; }
+  #tip { position: fixed; bottom: 10px; right: 12px; font-size: 10px; letter-spacing: .25em; opacity: .3; z-index: 20; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="overlay"><p>click to start</p><p id="prep" style="position:absolute;bottom:40px;font-size:10px;opacity:.35"></p></div>
+<div id="panel">
+  <label>Size <input id="size" type="range" min="12" max="64" step="1" value="22"><span id="sizeV">22</span></label>
+  <label>Density <input id="density" type="range" min="0.6" max="2.4" step="0.05" value="1.0"><span id="densityV">1.0</span></label>
+  <label>Brightness <input id="bright" type="range" min="0.4" max="2.5" step="0.05" value="1.2"><span id="brightV">1.2</span></label>
+  <label>Colours <select id="colors"><option value="video">Real colours</option><option value="rainbow">Rainbow</option><option value="mono">Single colour</option></select><span></span></label>
+  <label>Speed <input id="speed" type="range" min="0.4" max="2.5" step="0.05" value="1.0"><span id="speedV">1.0</span></label>
+  <label>Export <select id="aspect"><option value="16:9">16:9 · 1080p 60fps</option><option value="9:16">9:16 · 1080p 60fps</option><option value="16:9@4k">16:9 · 4K 30fps</option><option value="9:16@4k">9:16 · 4K 30fps</option></select><span></span></label>
+  <div class="row"><button id="btnStart">Start</button><button id="btnFull" class="ghost">Fullscreen</button><button id="btnExport" class="ghost">Export MP4</button></div>
+  <div id="status"></div>
+</div>
+<div id="tip">H PANEL · F FULLSCREEN · R REPLAY</div>
+<video id="vid" src="video/eye.mp4" playsinline webkit-playsinline muted preload="auto"></video>
+<video id="vid2" src="video/eye.mp4" playsinline webkit-playsinline muted preload="auto"></video>
+<audio id="music" preload="auto"></audio>
+
+<script>
+/* ==========================================================================
+   "I LOVE YOU" typographic particle reveal — WebGL, requestAnimationFrame, silent.
+   Thousands of tiny "I LOVE YOU" sprites scatter, gather into a typographic grid,
+   and their brightness follows the luminance of the source video, frame by frame.
+   Timeline (s):  0–2 appear scattered · 2–5 gather · 5–8 image emerges · 8–10 sharp · 10+ video plays
+   URL options: ?text=I%20LOVE%20YOU  &size=26  &density=1  &bright=1  &speed=1  &crop=0.31,0.70  &start=4.3  &color=ffffff
+   ========================================================================== */
+const q = new URLSearchParams(location.search);
+const CFG = {
+  text:   q.get('text') || 'I LOVE YOU',
+  size:   +(q.get('size') || 22),        // sprite width in CSS px (at 1080p export: px)
+  density:+(q.get('density') || 1.0),    // row spacing factor (1 = rows touch)
+  bright: +(q.get('bright') || 1.2),
+  speed:  +(q.get('speed') || 1.0),
+  crop:   (q.get('crop') || '0.31,0.70').split(',').map(Number),   // vertical slice of the clip (eyes). "0,1" = whole frame
+  start:  +(q.get('start') || 4.6),      // seconds trimmed from the clip start
+  color:  q.get('color') || 'ffffff',    // used by colors=mono
+  colors: q.get('colors') || 'video',    // video (real colours) | rainbow | mono
+  music:  q.get('music') !== '0',        // play the song (the clip's own track) from Start; ?music=0 for silent
+  audio:  q.get('audio') || 'video/song.m4a',  // song (extracted from the WhatsApp video); ?audio=... for another
+  floor:  0.05,
+  T1: 2, T2: 5, T3: 8, T4: 10,
+  VS: 5,                                 // the clip starts moving here, while the swirl is still forming the eyes
+};
+CFG.SYNC = CFG.audio === 'video/eye.mp4';   // true only when the song is the clip's own track (then it is lip-synced)
+const COLOR = [0,2,4].map(i => parseInt(CFG.color.replace('#','').slice(i,i+2),16)/255);
+const $ = id => document.getElementById(id);
+const vidA = $('vid'), vidB = $('vid2');     // two players take turns so the loop never pauses on a seek
+let video = vidA;
+const canvas = $('gl'), overlay = $('overlay'), panel = $('panel'), status = $('status');
+const gl = canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+if (!gl) { overlay.innerHTML = '<p>WebGL not available</p>'; throw new Error('no webgl'); }
+
+/* ---------- seeded random (export reproduces the preview exactly) ---------- */
+let rng = mulberry32(7);
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x-a)/(b-a))); return t*t*(3-2*t); };
+
+/* ---------- the glyph texture: "I LOVE YOU" rendered once ---------- */
+const TEX_W = 1024, TEX_H = 256;                       // 4:1 → every sprite is 4× wider than tall
+function makeTexture(){
+  const c = document.createElement('canvas'); c.width = TEX_W; c.height = TEX_H;
+  const x = c.getContext('2d');
+  x.clearRect(0, 0, TEX_W, TEX_H);
+  // tall condensed caps that fill the whole 4:1 box -> rows sit tight, image reads bright and dense
+  x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  const fs = 268;
+  x.font = `${fs}px Impact, "Haettenschweiler", "Arial Narrow", "Arial Black", sans-serif`;
+  const m = x.measureText(CFG.text);
+  const asc = m.actualBoundingBoxAscent || fs*0.79, desc = m.actualBoundingBoxDescent || 0;
+  const sy = Math.min(1, TEX_H*0.9 / (asc + desc)), sx = Math.min(sy, TEX_W*0.97 / m.width);
+  x.setTransform(sx, 0, 0, sy, TEX_W/2, TEX_H/2 + (asc - desc)*sy/2);
+  x.fillText(CFG.text, 0, 0);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+
+/* ---------- shaders: one textured quad per particle ---------- */
+const VS = `
+attribute vec2 a_center; attribute vec2 a_corner; attribute float a_bright; attribute vec3 a_col; attribute float a_ang;
+uniform vec2 u_res; uniform vec2 u_size; uniform float u_morph; uniform float u_dot;
+varying vec2 v_uv; varying float v_b; varying vec3 v_col;
+void main(){
+  vec2 c = a_corner * mix(vec2(u_dot), u_size, u_morph);
+  float s = sin(a_ang), co = cos(a_ang);                 // texts tilt along their orbit while swirling
+  vec2 p = a_center + vec2(c.x*co - c.y*s, c.x*s + c.y*co);
+  vec2 clip = (p / u_res) * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+  v_uv = vec2(a_corner.x + 0.5, a_corner.y + 0.5);
+  v_b = a_bright; v_col = a_col;
+}`;
+const FS = `
+precision mediump float;
+uniform sampler2D u_tex; uniform float u_morphF;
+varying vec2 v_uv; varying float v_b; varying vec3 v_col;
+void main(){
+  float dotA = smoothstep(1.0, 0.55, length(v_uv - 0.5) * 2.0);
+  float a = mix(dotA, texture2D(u_tex, v_uv).a, u_morphF) * v_b;
+  gl_FragColor = vec4(v_col * a, a);
+}`;
+function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('shader link: ' + gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const loc = { center: gl.getAttribLocation(prog,'a_center'), corner: gl.getAttribLocation(prog,'a_corner'), bright: gl.getAttribLocation(prog,'a_bright'),
+              col: gl.getAttribLocation(prog,'a_col'), ang: gl.getAttribLocation(prog,'a_ang'),
+              morph: gl.getUniformLocation(prog,'u_morph'), morphF: gl.getUniformLocation(prog,'u_morphF'), dot: gl.getUniformLocation(prog,'u_dot'),
+              res: gl.getUniformLocation(prog,'u_res'), size: gl.getUniformLocation(prog,'u_size'), tex: gl.getUniformLocation(prog,'u_tex') };
+gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);      // additive on black
+gl.clearColor(0, 0, 0, 1);
+gl.bindTexture(gl.TEXTURE_2D, makeTexture()); gl.uniform1i(loc.tex, 0);
+const bufCenter = gl.createBuffer(), bufCorner = gl.createBuffer(), bufBright = gl.createBuffer(), bufColor = gl.createBuffer(), bufAng = gl.createBuffer();
+let angBuf;
+
+/* ---------- colour ---------- */
+const HSV = [0,0,0], HSV2 = [0,0,0];
+function hsv(h, s, o){                       // hue 0..1, value 1
+  h = ((h % 1) + 1) % 1;
+  const i = Math.floor(h*6), f = h*6 - i, p = 1-s, q = 1-s*f, u = 1-s*(1-f);
+  switch (i % 6){ case 0: o[0]=1;o[1]=u;o[2]=p; break; case 1: o[0]=q;o[1]=1;o[2]=p; break; case 2: o[0]=p;o[1]=1;o[2]=u; break;
+                  case 3: o[0]=p;o[1]=q;o[2]=1; break; case 4: o[0]=u;o[1]=p;o[2]=1; break; default: o[0]=1;o[1]=p;o[2]=q; }
+}
+
+/* ---------- particles ---------- */
+let sx0, sy0, arrive;                        // start point off-screen + glide-in duration per text
+let orR, orA;                             // vortex orbit radius (0..1) and phase per particle
+let N = 0, px, py, vx, vy, tx, ty, br, seed, centerBuf, brightBuf, colorBuf, lum, vr, vg, vb;
+function alloc(n){
+  N = n;
+  px = new Float32Array(N); py = new Float32Array(N); vx = new Float32Array(N); vy = new Float32Array(N);
+  tx = new Float32Array(N); ty = new Float32Array(N); br = new Float32Array(N); lum = new Float32Array(N);
+  vr = new Float32Array(N).fill(1); vg = new Float32Array(N).fill(1); vb = new Float32Array(N).fill(1);
+  seed = new Float32Array(N); for (let i=0;i<N;i++) seed[i] = rng()*6.2832;
+  orR = new Float32Array(N); orA = new Float32Array(N);
+  sx0 = new Float32Array(N); sy0 = new Float32Array(N); arrive = new Float32Array(N);
+  centerBuf = new Float32Array(N*12); brightBuf = new Float32Array(N*6).fill(1); colorBuf = new Float32Array(N*18);   // brightness lives in the colour
+  angBuf = new Float32Array(N*6);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufAng); gl.bufferData(gl.ARRAY_BUFFER, angBuf, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(loc.ang); gl.vertexAttribPointer(loc.ang, 1, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufColor); gl.bufferData(gl.ARRAY_BUFFER, colorBuf, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(loc.col); gl.vertexAttribPointer(loc.col, 3, gl.FLOAT, false, 0, 0);
+  const corner = new Float32Array(N*12);
+  const pat = [-.5,-.5, .5,-.5, .5,.5, -.5,-.5, .5,.5, -.5,.5];
+  for (let i=0;i<N;i++) corner.set(pat, i*12);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufCorner); gl.bufferData(gl.ARRAY_BUFFER, corner, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(loc.corner); gl.vertexAttribPointer(loc.corner, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufCenter); gl.bufferData(gl.ARRAY_BUFFER, centerBuf, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(loc.center); gl.vertexAttribPointer(loc.center, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufBright); gl.bufferData(gl.ARRAY_BUFFER, brightBuf, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(loc.bright); gl.vertexAttribPointer(loc.bright, 1, gl.FLOAT, false, 0, 0);
+}
+
+/* ---------- layout: typographic grid fitted to the stage ---------- */
+let W = 0, H = 0, DPR = 1, cols = 0, rows = 0, pw = 0, ph = 0, rowPitch = 0, gx0 = 0, gy0 = 0;
+const vcan = document.createElement('canvas'); const vctx = vcan.getContext('2d', { willReadFrequently: true });
+function layout(w, h, dpr){
+  W = w; H = h; DPR = dpr;
+  canvas.width = Math.round(W*DPR); canvas.height = Math.round(H*DPR);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.uniform2f(loc.res, W, H);
+  const vw = video.videoWidth || 478, vh = video.videoHeight || 850;
+  const bandAspect = vw / (vh*(CFG.crop[1]-CFG.crop[0]));
+  const bandW = Math.min(W*0.94, H*0.94*bandAspect), bandH = bandW/bandAspect;
+  cols = Math.max(8, Math.round(bandW / CFG.size));
+  pw = bandW / cols; ph = pw / 4;
+  rows = Math.max(4, Math.round(bandH / (ph*CFG.density)));
+  rowPitch = bandH / rows;
+  gl.uniform2f(loc.size, pw, ph);
+  gl.uniform1f(loc.dot, Math.max(3, ph*1.5));
+  gx0 = (W-bandW)/2 + pw/2; gy0 = (H-bandH)/2 + rowPitch/2;
+  vcan.width = cols; vcan.height = rows;
+  if (cols*rows !== N) alloc(cols*rows);
+  posStatic = false; posDirty = true;
+  for (let i=0;i<N;i++){ const c = i % cols, r = (i/cols)|0; tx[i] = gx0 + (c + (r & 1)*0.5 - 0.25)*pw; ty[i] = gy0 + r*rowPitch; }   // brick offset
+  computeBigWord();
+}
+
+/* ---------- ending: one large "I LOVE YOU" spelled by the small texts ---------- */
+let bx, by, bOn;                                  // per particle: target in the big word, 1 if used
+function computeBigWord(){
+  bx = new Float32Array(N); by = new Float32Array(N); bOn = new Uint8Array(N);
+  const c = document.createElement('canvas'); c.width = Math.ceil(W); c.height = Math.ceil(H);
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  let fs = Math.min(H*0.42, W*0.3);
+  const font = s => `900 ${s}px "Arial Black", "Segoe UI Black", Impact, sans-serif`;
+  x.font = font(fs);
+  const w = x.measureText(CFG.text).width;
+  if (w > W*0.9){ fs *= W*0.9 / w; x.font = font(fs); }
+  x.fillText(CFG.text, W/2, H/2);
+  const d = x.getImageData(0, 0, c.width, c.height).data;
+  const pts = [];
+  const nRows = Math.floor(H / rowPitch);
+  for (let r = 0; r < nRows; r++){
+    const y = (r + 0.5)*rowPitch, off = (r & 1)*0.5*pw;
+    for (let xx = pw/2 + off; xx < W; xx += pw){
+      if (d[((y|0)*c.width + (xx|0))*4 + 3] > 128) pts.push(xx, y);
+    }
+  }
+  let count = pts.length/2;
+  const order = new Uint32Array(N); for (let i=0;i<N;i++) order[i] = i;
+  const rr = mulberry32(11);
+  for (let i=N-1;i>0;i--){ const j = (rr()*(i+1))|0; const tmp = order[i]; order[i] = order[j]; order[j] = tmp; }
+  count = Math.min(count, N);
+  for (let n=0;n<count;n++){ const i = order[n]; bx[i] = pts[n*2]; by[i] = pts[n*2+1]; bOn[i] = 1; }
+  for (let n=count;n<N;n++){ const i = order[n]; bx[i] = tx[i]; by[i] = ty[i]; }   // unused texts fade where they are
+}
+// render above screen resolution (supersampled) so the tiny texts stay crisp
+function liveLayout(){ layout(window.innerWidth, window.innerHeight, Math.min(Math.max((window.devicePixelRatio || 1) * 1.25, 1.5), 2)); }
+window.addEventListener('resize', () => { if (!exporting) liveLayout(); });
+video.addEventListener('loadedmetadata', () => { if (!exporting) liveLayout(); });
+
+function scatter(){
+  // 70 % of the texts start outside the screen edges/corners, 30 % appear at random spots everywhere;
+  // all glide into a cloud, then the cloud swirls
+  rng = mulberry32(7);
+  for (let i=0;i<N;i++){
+    const side = (rng()*4)|0, u = rng(), m = 30 + rng()*Math.max(W, H)*0.25, inside = rng() < 0.3;
+    if (inside){ px[i] = rng()*W; py[i] = rng()*H; }
+    else if (side === 0){ px[i] = u*W; py[i] = -m; } else if (side === 1){ px[i] = u*W; py[i] = H + m; }
+    else if (side === 2){ px[i] = -m; py[i] = u*H; } else { px[i] = W + m; py[i] = u*H; }
+    vx[i] = 0; vy[i] = 0;
+    orR[i] = 0.06 + 0.94*Math.sqrt(rng()); orA[i] = rng()*6.2832;
+    sx0[i] = px[i]; sy0[i] = py[i]; arrive[i] = 1.2 + rng()*1.0;
+    br[i] = 0; seed[i] = rng()*6.2832;
+  }
+  exposure = 0; posStatic = false; posDirty = true;
+}
+
+/* ---------- source sampling ---------- */
+let exposure = 0, posStatic = false, posDirty = true;
+const hist = new Uint32Array(64);
+// Frame cache: as soon as the page loads, every frame of the clip is decoded ONE BY ONE by seeking
+// (exact, nothing can be skipped, like the MP4 export) and kept as a small bitmap of the eye band.
+// Playback then reads these bitmaps on the clock -> no decoder stalls, no frozen frames, seamless loop.
+// Fixed bitmap size, so resizing / fullscreen never invalidates the cache.
+const capFPS = 30, CAP_W = 200, CAP_H = 280;
+let frames = [], capDone = false, capTotal = 0;
+const capV = document.createElement('video');
+capV.src = 'video/eye.mp4'; capV.muted = true; capV.preload = 'auto'; capV.playsInline = true;
+const capCan = document.createElement('canvas'); capCan.width = CAP_W; capCan.height = CAP_H;
+const capCtx = capCan.getContext('2d');
+function seekTo(v, s){
+  return new Promise(res => {
+    let done = false; const fin = () => { if (!done){ done = true; v.removeEventListener('seeked', fin); res(); } };
+    v.addEventListener('seeked', fin); v.currentTime = s; setTimeout(fin, 1500);
+  });
+}
+async function captureAll(){
+  if (capV.readyState < 1) await new Promise(r => capV.addEventListener('loadedmetadata', r, { once: true }));
+  capTotal = Math.max(1, Math.floor((capV.duration - CFG.start) * capFPS));
+  const vw = capV.videoWidth, vh = capV.videoHeight, sy = vh*CFG.crop[0], sh = vh*(CFG.crop[1]-CFG.crop[0]);
+  const snap = () => createImageBitmap(capV, 0, sy, vw, sh, { resizeWidth: CAP_W, resizeHeight: CAP_H, resizeQuality: 'medium' });
+  const progress = () => { const n = frames.filter(Boolean).length; $('prep').textContent = n < capTotal ? `preparing video ${Math.round(n/capTotal*100)}%` : ''; };
+  // pass 1 (fast): play the clip through in the background while the page is still idle, grabbing each shown frame
+  if ('requestVideoFrameCallback' in capV){
+    await seekTo(capV, CFG.start);
+    await new Promise(resolve => {
+      let finished = false; const end = () => { if (!finished){ finished = true; capV.pause(); resolve(); } };
+      const onFrame = (now, meta) => {
+        const i = Math.round((meta.mediaTime - CFG.start) * capFPS);
+        if (i >= 0 && i < capTotal && !frames[i]) snap().then(b => { if (!frames[i]) frames[i] = b; });
+        if (i % 15 === 0) progress();
+        if (i >= capTotal - 1) end(); else capV.requestVideoFrameCallback(onFrame);
+      };
+      capV.requestVideoFrameCallback(onFrame);
+      capV.addEventListener('ended', end, { once: true });
+      capV.playbackRate = 2;
+      capV.play().catch(end);
+      setTimeout(end, 15000);
+    });
+    await new Promise(r => setTimeout(r, 100));                     // let the last snapshots land
+  }
+  // pass 2 (exact): seek to every frame pass 1 missed -> the cache is guaranteed complete
+  for (let i = 0; i < capTotal; i++){
+    if (frames[i]) continue;
+    await seekTo(capV, CFG.start + (i + 0.5) / capFPS);
+    frames[i] = await snap();
+    if (i % 10 === 0) progress();
+  }
+  capDone = true;
+  $('prep').textContent = '';
+}
+captureAll().catch(e => console.warn('frame cache failed, playing live', e));
+function grabVideo(src){
+  if (src){ vctx.drawImage(src, 0, 0, cols, rows); return vctx.getImageData(0, 0, cols, rows).data; }   // cached bitmap
+  if (video.readyState < 2) return null;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  vctx.drawImage(video, 0, vh*CFG.crop[0], vw, vh*(CFG.crop[1]-CFG.crop[0]), 0, 0, cols, rows);
+  return vctx.getImageData(0, 0, cols, rows).data;
+}
+let lastFrameIdx = -1, liveMode = false;
+function sampleVideo(src){
+  const d = grabVideo(src);
+  if (!d) return;
+  // brightness: luma mixed with the brightest channel in real-colour mode, so saturated colours
+  // (red bindi, lips, skin) keep their real intensity instead of going dark
+  const mixV = CFG.colors === 'video' ? 0.4 : 0;
+  hist.fill(0);
+  for (let i=0;i<N;i++){
+    const k = i*4, r = d[k], g = d[k+1], b = d[k+2];
+    const L = (0.2126*r + 0.7152*g + 0.0722*b)*(1-mixV) + Math.max(r, g, b)*mixV;
+    lum[i] = L / 255; hist[Math.min(63, (L / 4) | 0)]++;
+  }
+  // auto-exposure: 97th-percentile brightness of this frame maps to full brightness (smoothed, no flicker)
+  let acc = 0, p = 63; const want = N*0.03;
+  for (; p > 0; p--){ acc += hist[p]; if (acc >= want) break; }
+  const target = 1 / Math.max(0.25, (p + 1) / 64);
+  exposure = exposure ? exposure + (target - exposure)*0.15 : target;
+  for (let i=0;i<N;i++){
+    const k = i*4, r = d[k]/255, g = d[k+1]/255, b = d[k+2]/255;
+    lum[i] = Math.min(1, lum[i] * exposure);
+    if (CFG.colors === 'video'){
+      // real footage colour (hue/saturation only — brightness comes from lum), lightly boosted
+      const mx0 = Math.max(r, g, b), sat = mx0 > 0.04 ? (mx0 - Math.min(r, g, b)) / mx0 : 0;
+      if (sat > 0.1){
+        const m = (r+g+b)/3, sr = Math.max(0, m+(r-m)*1.3), sg = Math.max(0, m+(g-m)*1.3), sb = Math.max(0, m+(b-m)*1.3);
+        const mx = Math.max(sr, sg, sb, 0.03);
+        // colour memory: remembered per cell so black-and-white parts of the clip keep their real colours
+        vr[i] += (sr/mx - vr[i])*0.35; vg[i] += (sg/mx - vg[i])*0.35; vb[i] += (sb/mx - vb[i])*0.35;
+      }
+    }
+  }
+}
+
+/* ---------- simulation: t is timeline seconds, dt in 1/60 s steps ---------- */
+function update(t, dt){
+  const { T1, T2, T3, T4 } = CFG;
+  // 0–2 s dots fly in from every edge · 2–5 s they swirl round and round in a vortex ·
+  // 5–8 s the vortex spirals down into the grid and the image appears · 8–10 s dots become "I LOVE YOU", sharp
+  const appear = smooth(0.0, 1.2, t);
+  const fly = smooth(0.0, 2.2, t);
+  const k = smooth(T2 + 0.3, T3 + 0.4, t);                          // orbit -> grid
+  const lock = smooth(T3, T4, t);
+  const reveal = smooth(T2 + 0.5, T3 + 0.5, t);                     // brightness becomes the image
+  const sharp = 0.7 + 0.3*lock;
+  gl.uniform1f(loc.morph, 1); gl.uniform1f(loc.morphF, 1);          // every particle is an "I LOVE YOU" from the first frame
+  // 0–2.2 s: texts come in from every side and collect into a still cloud (no spin);
+  // 2.2–3.6 s: the cloud starts turning, slowly then faster. spinT = integral of that ramp (seconds of full spin).
+  const SA = 2.2, SB = 3.6;
+  const spinT = t < SA ? 0 : t < SB ? (t-SA)*(t-SA) / (2*(SB-SA)) : (SB-SA)/2 + (t-SB);
+  const tilt = smooth(SA, SB, t) * (1 - smooth(T2 + 0.8, T3 + 1.2, t));   // upright while collecting, tilt while orbiting, straight when locked
+  // while collecting, texts follow their glide path tightly; then the orbit/grid spring takes over
+  const follow = smooth(SA, SB, t);
+  // ending (last 7 s of the song): the video keeps playing while the texts burst out in a spinning whirl,
+  // then spiral down into one large "I LOVE YOU", which pulses and sparkles until the final fade
+  const endStart = CFG.endT ? CFG.endT - 7*CFG.speed : Infinity;
+  const e = (t - endStart) / CFG.speed;                                  // seconds into the ending
+  const endMove = e > 0 ? 1 : 0;
+  const burst = endMove ? smooth(0, 1.6, e) * (1 - smooth(1.8, 4.6, e)) : 0;
+  const conv = endMove ? smooth(1.2, 4.6, e) : 0;                       // grid -> big word
+  const stiff = (endMove ? 0.2 : 0.3*(1 - follow) + (0.06 + 0.14*lock)*follow) * dt;
+  const damp = Math.pow(endMove ? 0.78 : 0.86 - 0.12*lock, dt);
+  const cx = W/2, cy = H/2, Rx = W*0.47, Ry = H*0.47;
+  const master = CFG.endT ? Math.min(1, Math.max(0, (CFG.endT - t) / (1.0*CFG.speed))) : 1;   // fade out in the song's last second
+  const gain = CFG.bright;
+  // once every text has locked into the grid, positions never change again: snap them once and
+  // stop re-uploading position/angle data (the video then only updates colour) -> smooth playback
+  const settled = t > T4 + 1.2 && t < endStart;
+  if (settled && !posStatic){
+    for (let i=0;i<N;i++){
+      px[i] = tx[i]; py[i] = ty[i]; vx[i] = vy[i] = 0;
+      const o = i*12, x = tx[i], y = ty[i];
+      for (let v=0; v<12; v+=2){ centerBuf[o+v] = x; centerBuf[o+v+1] = y; }
+    }
+    angBuf.fill(0); posStatic = true; posDirty = true;
+  }
+  for (let i=0;i<N;i++){
+   if (!settled){
+    const r = orR[i], a = orA[i] + spinT*(0.9 + 2.0*(1 - r));      // inner rings spin faster
+    const ox = cx + Math.cos(a)*r*Rx, oy = cy + Math.sin(a)*r*Ry;
+    let gxp = ox + (tx[i]-ox)*k, gyp = oy + (ty[i]-oy)*k;
+    let endAng = 0;
+    if (endMove){                                                   // whirl out, then spiral into the big word
+      const bxp = tx[i] + (bx[i] - tx[i])*conv, byp = ty[i] + (by[i] - ty[i])*conv;
+      const th = burst * (2.0 + 1.4*(seed[i] / 6.2832)), sc = 1 + 0.5*burst;
+      const dx = bxp - cx, dy = byp - cy, c = Math.cos(th), s = Math.sin(th);
+      gxp = cx + (dx*c - dy*s)*sc; gyp = cy + (dx*s + dy*c)*sc;
+      endAng = th;                                                  // texts spin with the whirl
+    }
+    if (t < arrive[i]){                                             // glide in from the screen edge (ease-out)
+      const u = 1 - t/arrive[i], e = 1 - u*u*u;
+      gxp = sx0[i] + (gxp - sx0[i])*e; gyp = sy0[i] + (gyp - sy0[i])*e;
+    }
+    vx[i] = (vx[i] + (gxp-px[i])*stiff) * damp;
+    vy[i] = (vy[i] + (gyp-py[i])*stiff) * damp;
+    px[i] += vx[i]*dt; py[i] += vy[i]*dt;
+    // tangent of the (elliptical) orbit, folded into -90..90° so no text is ever upside-down
+    let ang = Math.atan2(Math.cos(a)*Ry, -Math.sin(a)*Rx);
+    if (ang > 1.5708) ang -= 3.1416; else if (ang < -1.5708) ang += 3.1416;
+    ang = endMove ? endAng : ang*tilt;
+    const oa = i*6; angBuf[oa]=ang; angBuf[oa+1]=ang; angBuf[oa+2]=ang; angBuf[oa+3]=ang; angBuf[oa+4]=ang; angBuf[oa+5]=ang;
+    const x = px[i], y = py[i], o = i*12;
+    centerBuf[o]=x; centerBuf[o+1]=y; centerBuf[o+2]=x; centerBuf[o+3]=y; centerBuf[o+4]=x; centerBuf[o+5]=y;
+    centerBuf[o+6]=x; centerBuf[o+7]=y; centerBuf[o+8]=x; centerBuf[o+9]=y; centerBuf[o+10]=x; centerBuf[o+11]=y;
+    posDirty = true;
+   }
+    const l = lum[i] <= CFG.floor ? 0 : Math.pow((lum[i]-CFG.floor)/(1-CFG.floor), 0.85);
+    const imageB = Math.min(2.2, l*gain*1.35*sharp);
+    const twinkle = 0.7 + 0.3*Math.sin(t*5 + seed[i]*3);           // texts sparkle while they swirl
+    let goal = master * appear * (0.55*twinkle*(1-reveal) + imageB*reveal);
+    if (endMove){
+      const flying = Math.max(goal, 0.6*master*burst);               // every text visible while it whirls
+      const wordB = bOn[i] ? master * 1.15 * (0.85 + 0.15*Math.sin(t*4 + seed[i])) : 0;   // big word pulses
+      goal = flying + (wordB - flying)*conv;
+    }
+    br[i] += (goal - br[i]) * Math.min(1, 0.35*dt);
+    // colour: each text its own hue while scattered, flowing into the final palette as the image forms
+    let cr, cg, cb;
+    if (CFG.colors === 'mono'){ cr = COLOR[0]; cg = COLOR[1]; cb = COLOR[2]; }
+    else {
+      if (CFG.colors === 'video'){ HSV[0] = 1; HSV[1] = 0.9; HSV[2] = 0.82; }      // scattered texts: warm white
+      else hsv(seed[i]/6.2832 + t*0.05, 0.75, HSV);
+      if (CFG.colors === 'video'){ HSV2[0] = vr[i]; HSV2[1] = vg[i]; HSV2[2] = vb[i]; }
+      else { const c = i % cols, r = (i/cols)|0; hsv(c/cols*0.85 + r/rows*0.25 - t*0.06, 0.78, HSV2); }   // rainbow sweep
+      cr = HSV[0] + (HSV2[0]-HSV[0])*reveal; cg = HSV[1] + (HSV2[1]-HSV[1])*reveal; cb = HSV[2] + (HSV2[2]-HSV[2])*reveal;
+    }
+    if (conv > 0 && bOn[i]){                                        // the big word glows rose-pink
+      const u = bx[i] / W; const pr = 1, pg = 0.32 + 0.22*u, pb = 0.5 + 0.12*(1-u);
+      cr += (pr - cr)*conv; cg += (pg - cg)*conv; cb += (pb - cb)*conv;
+    }
+    // brightness is folded into the colour (additive blend), so only one buffer changes per video frame
+    const b = br[i], oc = i*18; cr *= b; cg *= b; cb *= b;
+    for (let v=0; v<18; v+=3){ colorBuf[oc+v] = cr; colorBuf[oc+v+1] = cg; colorBuf[oc+v+2] = cb; }
+  }
+}
+function draw(){
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  if (posDirty){
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufCenter); gl.bufferSubData(gl.ARRAY_BUFFER, 0, centerBuf);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufAng); gl.bufferSubData(gl.ARRAY_BUFFER, 0, angBuf);
+    posDirty = false;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufColor); gl.bufferSubData(gl.ARRAY_BUFFER, 0, colorBuf);
+  gl.drawArrays(gl.TRIANGLES, 0, N*6);
+}
+
+/* ---------- live playback ---------- */
+let running = false, exporting = false, t0 = 0, lastNow = 0, videoStarted = false;
+const music = $('music');
+if (CFG.music) music.src = CFG.audio;
+// A separate song starts on click (delay 0). Only the clip's own track is offset to stay lip-synced.
+const musicDelay = () => CFG.SYNC ? CFG.VS/CFG.speed - CFG.start : 0;
+// Timeline length: until the song ends (the eyes loop meanwhile), otherwise intro + one pass of the clip.
+function computeEnd(){
+  const clipDur = Math.max(0.5, (video.duration || 13.38) - CFG.start);
+  const songDur = CFG.music && music.duration && isFinite(music.duration) ? music.duration - musicDelay() : 0;
+  CFG.endT = Math.max(songDur, CFG.T4/CFG.speed + clipDur) * CFG.speed;    // timeline seconds
+  return clipDur;
+}
+let musicPending = false;
+function musicStart(){
+  if (!CFG.music) return;
+  music.pause(); music.volume = 1;
+  const d = musicDelay();
+  if (d <= 0){ music.currentTime = -d; music.play().catch(()=>{}); musicPending = false; }
+  else { music.currentTime = 0; musicPending = true; }
+}
+function musicStop(){ music.pause(); musicPending = false; }
+function start(){
+  overlay.classList.add('hide'); panel.classList.add('hide');
+  liveLayout(); scatter();
+  video = vidA;
+  for (const v of [vidA, vidB]){ v.pause(); v.muted = true; v.currentTime = CFG.start; }   // both pre-positioned
+  videoStarted = false; lastFrameIdx = -1; liveMode = false;
+  musicStart(); computeEnd();
+  t0 = performance.now(); lastNow = t0; running = true;
+}
+function tick(now){
+  requestAnimationFrame(tick);
+  if (!running || exporting) return;
+  let dt = Math.min((now-lastNow)/16.667, 2.5); lastNow = now;
+  const t = (now-t0)/1000 * CFG.speed;
+  dt *= CFG.speed;                                   // physics follows timeline speed
+  if (musicPending && (now-t0)/1000 >= musicDelay()){ musicPending = false; music.currentTime = 0; music.play().catch(()=>{}); }
+  if (t >= CFG.VS && !videoStarted){
+    videoStarted = true;
+    if (CFG.SYNC && CFG.music && !music.paused && Math.abs(music.currentTime - CFG.start) > 0.15) music.currentTime = CFG.start;   // resync
+  }
+  if (CFG.endT && t >= CFG.endT){ running = false; vidA.pause(); vidB.pause(); musicStop(); }
+  // which clip frame belongs on screen right now (the clip loops until the song ends)
+  const clipIdx = videoStarted ? Math.floor((t - CFG.VS) / CFG.speed * capFPS) : 0;
+  const want = capTotal ? clipIdx % capTotal : clipIdx;
+  // once the live player had to take over, stay live until the whole cache is done (no back-and-forth stutter)
+  if (capDone) liveMode = false;
+  const cached = liveMode ? null : frames[want];
+  if (cached){
+    // normal case: exact pre-decoded frame from memory, timed by the clock -> perfectly smooth
+    if (!vidA.paused) vidA.pause(); if (!vidB.paused) vidB.pause();
+    if (want !== lastFrameIdx || !videoStarted){ lastFrameIdx = want; sampleVideo(cached); }
+  } else if (videoStarted){
+    // only if Start was clicked before the cache finished and it hasn't reached this frame yet:
+    // show the live player, started in step with the clock; switches to the cache as soon as it catches up
+    liveMode = true;
+    if (video.paused && !video.ended){
+      const clipDur = (video.duration || 13.38) - CFG.start;
+      video.currentTime = CFG.start + ((t - CFG.VS) / CFG.speed) % clipDur; video.play().catch(()=>{});
+    }
+    if (video.ended || (video.duration && video.currentTime >= video.duration - 0.1)){   // live loop: swap players
+      const prev = video, next = video === vidA ? vidB : vidA;
+      next.play().catch(()=>{}); video = next; prev.pause();
+      setTimeout(() => { prev.currentTime = CFG.start; }, 100);
+    }
+    if (!RVFC || frameReady){ sampleVideo(); frameReady = false; }
+  } else sampleVideo();                                             // intro before the first frame is cached
+  update(t, dt); draw();
+}
+const RVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+let frameReady = true;
+for (const v of [vidA, vidB]) if (RVFC){ const cb = () => { frameReady = true; v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
+requestAnimationFrame(tick);
+window.__sim = (t, n=1) => { for (let k=0;k<n;k++) update(t, 1); draw(); };     // debug/testing
+
+/* ---------- MP4 export: deterministic re-render at 1080p, frames encoded by the server ---------- */
+async function exportMP4(){
+  if (exporting) return;
+  const sel = $('aspect').value, is4k = sel.endsWith('@4k'), aspect = sel.replace('@4k', '');
+  const fps = is4k ? 30 : 60, s = is4k ? 2 : 1;
+  const EW = (aspect === '9:16' ? 1080 : 1920)*s, EH = (aspect === '9:16' ? 1920 : 1080)*s;
+  const name = 'iloveyou_' + (is4k ? '4k_' : '') + aspect.replace(':', 'x');
+  exporting = true; running = false; musicStop(); vidB.pause(); video = vidA; overlay.classList.add('hide'); panel.classList.remove('hide');
+  const post = (url, body) => fetch(url, { method: 'POST', body }).then(r => r.json());
+  const seekTo = s => new Promise(res => { if (Math.abs(video.currentTime - s) < 0.001) return res(); const done = () => { video.removeEventListener('seeked', done); res(); }; video.addEventListener('seeked', done); video.currentTime = s; setTimeout(done, 1500); });
+  const out2d = document.createElement('canvas'); out2d.width = EW; out2d.height = EH; const octx = out2d.getContext('2d');
+  const pixels = new Uint8Array(EW*EH*4), flipped = new Uint8ClampedArray(EW*EH*4);
+  try {
+    if (CFG.music && !(music.duration > 0)) await new Promise(r => { music.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); });
+    const clipDur = computeEnd();
+    const total = Math.ceil(CFG.endT / CFG.speed * fps);
+    status.textContent = `exporting 0 / ${total}`;
+    await post('/export/start');
+    layout(EW, EH, 1); scatter();
+    video.pause(); video.muted = true; await seekTo(CFG.start);
+    for (let n=0;n<total;n++){
+      const tl = n/fps * CFG.speed;
+      const vt = tl >= CFG.VS ? CFG.start + (((tl-CFG.VS)/CFG.speed) % clipDur) : CFG.start;   // eyes loop
+      if (Math.abs(video.currentTime - vt) >= 1/120) await seekTo(vt);
+      sampleVideo(); update(tl, CFG.speed * 60/fps); draw();
+      gl.readPixels(0, 0, EW, EH, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      for (let y=0;y<EH;y++) flipped.set(pixels.subarray((EH-1-y)*EW*4, (EH-y)*EW*4), y*EW*4);
+      octx.putImageData(new ImageData(flipped, EW, EH), 0, 0);
+      const blob = await new Promise(r => out2d.toBlob(r, 'image/png'));
+      await post(`/export/frame/${n}`, blob);
+      if (n % 10 === 0) status.textContent = `exporting ${n+1} / ${total}`;
+    }
+    status.textContent = 'encoding…';
+    await post('/export/finish', JSON.stringify({ fps, name, audio: CFG.music ? CFG.audio : null, audioDelay: musicDelay(), duration: total/fps }));
+    let r; for (;;){ await new Promise(s => setTimeout(s, 2000)); r = await post('/export/status'); if (r.done) break; status.textContent = 'encoding… (ffmpeg running)'; }
+    status.innerHTML = r.ok ? `saved: <a href="${r.url}" target="_blank">${r.file}</a>` : `export failed: ${r.error}`;
+  } catch (e) { status.textContent = 'export error: ' + e.message; }
+  exporting = false; liveLayout(); scatter(); draw();
+}
+
+/* ---------- controls ---------- */
+const bind = (id, key, fmt) => { const el = $(id); const show = () => $(id+'V').textContent = fmt(el.value); el.addEventListener('input', () => { CFG[key] = +el.value; show(); if (key === 'size' || key === 'density') { if (!exporting) { liveLayout(); if (!running) scatter(); } } }); show(); };
+bind('size', 'size', v => v); bind('density', 'density', v => (+v).toFixed(2)); bind('bright', 'bright', v => (+v).toFixed(2)); bind('speed', 'speed', v => (+v).toFixed(2));
+$('size').value = CFG.size; $('density').value = CFG.density; $('bright').value = CFG.bright; $('speed').value = CFG.speed;
+['size','density','bright','speed'].forEach(k => $(k+'V').textContent = (+$(k).value).toFixed(k==='size'?0:2));
+$('colors').value = CFG.colors;
+$('colors').onchange = e => { CFG.colors = e.target.value; vr.fill(1); vg.fill(1); vb.fill(1); };
+$('btnStart').onclick = () => { start(); $('btnStart').textContent = 'Replay'; };
+$('btnFull').onclick = () => document.documentElement.requestFullscreen?.().catch(()=>{});
+$('btnExport').onclick = exportMP4;
+// MP4 export needs the local server (server.js + ffmpeg); on a hosted site (e.g. Vercel) hide it
+const LOCAL = location.protocol === 'file:' || /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
+if (!LOCAL){ $('btnExport').style.display = 'none'; $('aspect').closest('label').style.display = 'none'; }
+overlay.addEventListener('click', () => { start(); $('btnStart').textContent = 'Replay'; });
+window.addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') panel.classList.toggle('hide');
+  if (e.key === 'f' || e.key === 'F') document.documentElement.requestFullscreen?.().catch(()=>{});
+  if ((e.key === 'r' || e.key === 'R') && !exporting) start();
+});
+liveLayout(); scatter(); draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Rendered videos, previews and export frames (large, regenerated locally)
+output/
+
+# Original source video (only the extracted song.m4a is used)
+video/WhatsApp*
+
+# Local tooling
+.vercel/
+.claude/

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Her Eyes · dots</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+             color: #fff; background: #000; z-index: 10; cursor: pointer; transition: opacity .6s; }
+  #overlay.hide { opacity: 0; pointer-events: none; }
+  .dots { display: flex; gap: 10px; }
+  .dots i { width: 8px; height: 8px; border-radius: 50%; background: #fff; animation: b 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .2s } .dots i:nth-child(3) { animation-delay: .4s }
+  @keyframes b { 0%,100% { opacity: .25; transform: scale(.8) } 50% { opacity: 1; transform: scale(1.2) } }
+  #overlay p { margin: 0; font-size: 12px; letter-spacing: .35em; opacity: .6; text-transform: uppercase; }
+  #hint { position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center; color: #fff;
+          opacity: 0; font-size: 11px; letter-spacing: .3em; pointer-events: none; transition: opacity 1s; }
+  #hint.show { opacity: .35; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="overlay"><div class="dots"><i></i><i></i><i></i></div><p>tap to start</p></div>
+<div id="hint">TAP TO REPLAY</div>
+<video id="vid" src="video/eye.mp4" playsinline webkit-playsinline preload="auto"></video>
+
+<script>
+/* ==========================================================================
+   HER EYES · dots — responsive 9:16 dot-matrix player (phone + laptop)
+   Only the eye band of the clip is shown, as single-colour dots on black.
+   URL options:  ?color=ff3d7f  &cols=84  &start=4.3  &text=I%20Love%20You
+   ========================================================================== */
+const q = new URLSearchParams(location.search);
+const CFG = {
+  color: q.get('color') || 'ffffff',   // dot colour (hex)
+  cols:  +(q.get('cols')  || 84),      // dots across the stage
+  start: +(q.get('start') || 4.3),     // seconds trimmed from the clip (skips the lyric cards)
+  text:  q.get('text') || 'I Love You',
+  crop:  [0.31, 0.70],                 // vertical slice of the clip that holds the eyes
+  floor: 0.12,                         // below this brightness a cell is pure black
+  intro: 2.0,                          // seconds the dots take to fly in and arrange before the clip plays
+};
+const hex = h => [parseInt(h.slice(0,2),16)/255, parseInt(h.slice(2,4),16)/255, parseInt(h.slice(4,6),16)/255];
+const DOT = hex(CFG.color.replace('#',''));
+const PINK = [1.0, 0.25, 0.5];
+
+const canvas = document.getElementById('gl');
+const video = document.getElementById('vid');
+const overlay = document.getElementById('overlay');
+const hint = document.getElementById('hint');
+const gl = canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: false, powerPreference: 'high-performance' });
+if (!gl) { overlay.innerHTML = '<p>WebGL not available</p>'; throw new Error('no webgl'); }
+
+/* ---------- shaders ---------- */
+const VS = `
+attribute vec2 a_pos; attribute vec3 a_col; attribute float a_size;
+uniform vec2 u_res; uniform float u_dpr;
+varying vec3 v_col;
+void main(){
+  vec2 clip = (a_pos / u_res) * 2.0 - 1.0;
+  // zero-size points still rasterise as 1px: park them off-screen instead
+  gl_Position = a_size < 0.05 ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(clip.x, -clip.y, 0.0, 1.0);
+  gl_PointSize = max(a_size * u_dpr, 1.0);
+  v_col = a_col;
+}`;
+const FS = `
+precision mediump float; varying vec3 v_col;
+void main(){
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  if (d > 1.0) discard;
+  float a = smoothstep(1.0, 0.55, d);           // crisp disc with a soft rim
+  gl_FragColor = vec4(v_col * a, a);
+}`;
+function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const loc = { pos: gl.getAttribLocation(prog,'a_pos'), col: gl.getAttribLocation(prog,'a_col'), size: gl.getAttribLocation(prog,'a_size'),
+              res: gl.getUniformLocation(prog,'u_res'), dpr: gl.getUniformLocation(prog,'u_dpr') };
+gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+gl.clearColor(0, 0, 0, 1);
+
+/* ---------- particles ---------- */
+let N = 0;
+let px, py, vx, vy, tx, ty, sz, gs, cr, cg, cb, gr, gg, gb, seed, posBuf, colBuf, sizeBuf;
+const bufPos = gl.createBuffer(), bufCol = gl.createBuffer(), bufSize = gl.createBuffer();
+function alloc(n){
+  N = n;
+  px = new Float32Array(N); py = new Float32Array(N); vx = new Float32Array(N); vy = new Float32Array(N);
+  tx = new Float32Array(N); ty = new Float32Array(N); sz = new Float32Array(N); gs = new Float32Array(N);
+  cr = new Float32Array(N); cg = new Float32Array(N); cb = new Float32Array(N);
+  gr = new Float32Array(N); gg = new Float32Array(N); gb = new Float32Array(N);
+  seed = new Float32Array(N); for (let i=0;i<N;i++) seed[i] = Math.random()*6.283;
+  posBuf = new Float32Array(N*2); colBuf = new Float32Array(N*3); sizeBuf = new Float32Array(N);
+  for (const [buf, l, size, data] of [[bufPos,loc.pos,2,posBuf],[bufCol,loc.col,3,colBuf],[bufSize,loc.size,1,sizeBuf]]){
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, size, gl.FLOAT, false, 0, 0);
+  }
+}
+
+/* ---------- stage: a 9:16 phone frame fitted into whatever screen this is ---------- */
+let W = 0, H = 0, DPR = 1;
+let stage = { x: 0, y: 0, w: 0, h: 0 };
+let cols = CFG.cols, bandRows = 0, pitch = 0, gx0 = 0, gy0 = 0, bandCount = 0;
+const vcan = document.createElement('canvas'); const vctx = vcan.getContext('2d', { willReadFrequently: true });
+function layout(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W*DPR); canvas.height = Math.round(H*DPR);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.uniform2f(loc.res, W, H); gl.uniform1f(loc.dpr, DPR);
+  // the whole page is the stage; the eye band fills it (width-limited on a phone, height-limited on a laptop)
+  stage = { x: 0, y: 0, w: W, h: H };
+  const vw = video.videoWidth || 478, vh = video.videoHeight || 850;
+  const bandAspect = vw / (vh*(CFG.crop[1]-CFG.crop[0]));
+  const bandW = Math.min(W*0.94, H*0.94*bandAspect);
+  cols = q.get('cols') ? CFG.cols : Math.max(76, Math.min(170, Math.round(bandW / 8)));   // ~8px dot pitch, finer on phones
+  pitch = bandW / cols;
+  bandRows = Math.max(4, Math.round(cols / bandAspect));
+  bandCount = cols*bandRows;
+  gx0 = (W - cols*pitch)/2 + pitch/2;
+  gy0 = (H - bandRows*pitch)/2 + pitch/2;
+  vcan.width = cols; vcan.height = bandRows;
+  const need = Math.min(40000, Math.max(12000, Math.round(bandCount*1.6)));   // spare particles for the words
+  if (need !== N) alloc(need);
+  if (phase === 'video' || phase === 'intro') setGridTargets();
+  if (phase === 'text') setTextTargets();
+}
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', () => setTimeout(layout, 200));
+
+/* ---------- targets ---------- */
+function setGridTargets(){
+  for (let i=0;i<N;i++){
+    if (i < bandCount){ const c = i % cols, r = (i/cols)|0; tx[i] = gx0 + c*pitch; ty[i] = gy0 + r*pitch; }
+    else { tx[i] = stage.x + Math.random()*stage.w; ty[i] = stage.y + Math.random()*stage.h; gs[i] = 0; }
+    gr[i] = DOT[0]; gg[i] = DOT[1]; gb[i] = DOT[2];
+  }
+}
+function scatter(){
+  // every dot starts just outside one of the four screen edges and flies in
+  const m = 40;
+  for (let i=0;i<N;i++){
+    const side = (Math.random()*4)|0, u = Math.random();
+    if (side === 0){ px[i] = u*W; py[i] = -m - Math.random()*H*0.3; }
+    else if (side === 1){ px[i] = u*W; py[i] = H + m + Math.random()*H*0.3; }
+    else if (side === 2){ px[i] = -m - Math.random()*W*0.3; py[i] = u*H; }
+    else { px[i] = W + m + Math.random()*W*0.3; py[i] = u*H; }
+    vx[i] = 0; vy[i] = 0;
+    sz[i] = i < bandCount ? pitch*0.45 : 0; gs[i] = 0;
+    cr[i] = DOT[0]*0.8; cg[i] = DOT[1]*0.8; cb[i] = DOT[2]*0.8;
+  }
+}
+const tcan = document.createElement('canvas'); const tctx = tcan.getContext('2d', { willReadFrequently: true });
+function setTextTargets(){
+  const sw = Math.round(stage.w), shh = Math.round(stage.h);
+  tcan.width = sw; tcan.height = shh;
+  tctx.clearRect(0, 0, sw, shh);
+  tctx.fillStyle = '#fff'; tctx.textAlign = 'center'; tctx.textBaseline = 'middle';
+  const fs = Math.min(sw*0.2, shh*0.22);
+  tctx.font = `italic 600 ${fs}px "Brush Script MT", "Segoe Script", "Lucida Handwriting", "Apple Chancery", "Snell Roundhand", cursive`;
+  tctx.fillText(CFG.text, sw/2, shh*0.47);
+  const hs = fs*0.016, hx = sw/2, hy = shh*0.47 + fs*0.72;
+  tctx.beginPath();
+  for (let t=0;t<=6.3;t+=0.05){ const x = 16*Math.pow(Math.sin(t),3), y = 13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t);
+    const X = hx + x*hs, Y = hy - y*hs; t===0 ? tctx.moveTo(X,Y) : tctx.lineTo(X,Y); }
+  tctx.closePath(); tctx.fill();
+  const data = tctx.getImageData(0, 0, sw, shh).data;
+  const step = Math.max(1, pitch*0.55);
+  const pts = [];
+  for (let y=0;y<shh;y+=step) for (let x=0;x<sw;x+=step){
+    const yi = y|0, xi = x|0;
+    if (data[(yi*sw+xi)*4+3] > 128) pts.push(x, y);
+  }
+  let count = pts.length/2; if (!count) return;
+  if (count > N*0.9){                       // more points than particles: keep a random subset
+    for (let i=count-1;i>0;i--){ const j=(Math.random()*(i+1))|0; const ax=pts[i*2],ay=pts[i*2+1]; pts[i*2]=pts[j*2]; pts[i*2+1]=pts[j*2+1]; pts[j*2]=ax; pts[j*2+1]=ay; }
+    count = Math.floor(N*0.9);
+  }
+  const order = new Uint32Array(N); for (let i=0;i<N;i++) order[i] = i;
+  for (let i=N-1;i>0;i--){ const j = (Math.random()*(i+1))|0; const t = order[i]; order[i] = order[j]; order[j] = t; }
+  const heartTop = hy - 13*hs - 1;
+  const use = Math.min(N, count);
+  for (let n=0;n<N;n++){
+    const i = order[n];
+    if (n < use){
+      const p = (n % count);
+      const x = pts[p*2], y = pts[p*2+1];
+      tx[i] = stage.x + x; ty[i] = stage.y + y;
+      const heart = y > heartTop;
+      const c = heart ? PINK : DOT;
+      gr[i] = c[0]; gg[i] = c[1]; gb[i] = c[2];
+      gs[i] = pitch*0.62;
+    } else {
+      tx[i] = stage.x + Math.random()*stage.w; ty[i] = stage.y + Math.random()*stage.h; gs[i] = 0;
+    }
+  }
+}
+
+/* ---------- video sampling ---------- */
+let frame = null;
+function sampleVideo(){
+  if (video.readyState < 2) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sy = vh*CFG.crop[0], shh = vh*(CFG.crop[1]-CFG.crop[0]);
+  vctx.drawImage(video, 0, sy, vw, shh, 0, 0, cols, bandRows);
+  frame = vctx.getImageData(0, 0, cols, bandRows).data;
+}
+function applyFrame(){
+  if (!frame) return;
+  for (let i=0;i<bandCount;i++){
+    const k = i*4;
+    const lum = (0.2126*frame[k] + 0.7152*frame[k+1] + 0.0722*frame[k+2]) / 255;
+    const lvl = lum <= CFG.floor ? 0 : Math.pow((lum - CFG.floor) / (1 - CFG.floor), 0.85);
+    gs[i] = lvl === 0 ? 0 : pitch*(0.18 + 0.78*Math.pow(lvl, 1.15));
+    const b = 0.3 + 0.7*lvl;
+    gr[i] = DOT[0]*b; gg[i] = DOT[1]*b; gb[i] = DOT[2]*b;
+  }
+}
+
+/* ---------- phases ---------- */
+let phase = 'idle', phaseStart = 0, last = performance.now();
+function setPhase(p){ phase = p; phaseStart = performance.now(); }
+let stiffness = 0.1, damping = 0.75;
+
+function tick(now){
+  requestAnimationFrame(tick);
+  const dt = Math.min((now-last)/16.667, 2.5); last = now;
+  update(now, dt); draw();
+}
+window.__sim = (n=200) => { for (let k=0;k<n;k++) update(performance.now(), 1); draw(); };   // debug: settle instantly
+
+function update(now, dt){
+  const t = (now-phaseStart)/1000;
+
+  if (phase === 'intro' || phase === 'video'){
+    sampleVideo(); applyFrame();
+    if (phase === 'intro'){                       // dots fly in from the edges onto the (paused) first frame
+      stiffness = 0.035; damping = 0.84;
+      if (t > CFG.intro){ video.play().catch(()=>{}); setPhase('video'); }
+    } else { stiffness = 0.2; damping = 0.6; }
+    if (video.ended || (video.duration && video.currentTime >= video.duration - 0.06)){
+      video.pause();
+      for (let i=0;i<N;i++){ const a = Math.random()*6.283, m = 4+Math.random()*10; vx[i] += Math.cos(a)*m; vy[i] += Math.sin(a)*m; }
+      setTextTargets(); setPhase('text'); setTimeout(() => hint.classList.add('show'), 2500);
+    }
+  } else if (phase === 'text'){ stiffness = 0.045; damping = 0.85; }
+
+  const float = phase === 'text' ? pitch*0.08 : 0;
+  const colLerp = phase === 'video' ? 0.6 : 0.1, sizeLerp = phase === 'video' ? 0.7 : 0.12;
+  for (let i=0;i<N;i++){
+    let ttx = tx[i], tty = ty[i];
+    if (float){ ttx += Math.sin(now*0.0012 + seed[i])*float; tty += Math.cos(now*0.001 + seed[i]*1.3)*float; }
+    vx[i] = (vx[i] + (ttx-px[i])*stiffness) * damping;
+    vy[i] = (vy[i] + (tty-py[i])*stiffness) * damping;
+    px[i] += vx[i]*dt; py[i] += vy[i]*dt;
+    cr[i] += (gr[i]-cr[i])*colLerp; cg[i] += (gg[i]-cg[i])*colLerp; cb[i] += (gb[i]-cb[i])*colLerp;
+    sz[i] += (gs[i]-sz[i])*sizeLerp;
+    let s = sz[i];
+    if (phase === 'text' && s > 0) s *= 0.88 + 0.12*Math.sin(now*0.003 + seed[i]);
+    posBuf[i*2] = px[i]; posBuf[i*2+1] = py[i];
+    colBuf[i*3] = cr[i]; colBuf[i*3+1] = cg[i]; colBuf[i*3+2] = cb[i];
+    sizeBuf[i] = s;
+  }
+}
+function draw(){
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufPos); gl.bufferSubData(gl.ARRAY_BUFFER, 0, posBuf);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufCol); gl.bufferSubData(gl.ARRAY_BUFFER, 0, colBuf);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufSize); gl.bufferSubData(gl.ARRAY_BUFFER, 0, sizeBuf);
+  gl.drawArrays(gl.POINTS, 0, N);
+}
+
+/* ---------- control ---------- */
+function start(){
+  overlay.classList.add('hide'); hint.classList.remove('show');
+  layout();
+  scatter(); setGridTargets();
+  video.pause(); video.muted = false; video.volume = 1;
+  video.currentTime = CFG.start;               // paused on the first frame; playback starts when the dots have arranged
+  setPhase('intro');
+}
+overlay.addEventListener('click', () => { start(); if (!/Mobi|Android/i.test(navigator.userAgent)) document.documentElement.requestFullscreen?.().catch(()=>{}); });
+canvas.addEventListener('click', () => { if (phase === 'text') start(); });
+window.addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') start(); });
+video.addEventListener('loadedmetadata', layout);
+
+layout(); scatter();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
