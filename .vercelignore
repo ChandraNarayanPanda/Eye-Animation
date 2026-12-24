@@ -1,0 +1,12 @@
+# The website only needs index.html, dots.html and video/eye.mp4 + video/song.m4a
+.venv
+__pycache__
+output
+.claude
+video/WhatsApp*
+*.py
+*.bat
+requirements.txt
+server.js
+.env*
+.vercel

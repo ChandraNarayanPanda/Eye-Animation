@@ -12,3 +12,6 @@ video/WhatsApp*
 # Local tooling
 .vercel/
 .claude/
+
+.vercel
+.env*
