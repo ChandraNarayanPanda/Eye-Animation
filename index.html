@@ -642,7 +642,12 @@ async function exportMP4(){
   const EW = (aspect === '9:16' ? 1080 : 1920)*s, EH = (aspect === '9:16' ? 1920 : 1080)*s;
   const name = 'iloveyou_' + (is4k ? '4k_' : '') + aspect.replace(':', 'x');
   exporting = true; running = false; musicStop(); vidB.pause(); video = vidA; overlay.classList.add('hide'); panel.classList.remove('hide');
-  const post = (url, body) => fetch(url, { method: 'POST', body }).then(r => r.json());
+  const post = async (url, body) => {          // retry: a long export must survive one dropped request
+    for (let k = 0; ; k++){
+      try { const r = await fetch(url, { method: 'POST', body }); if (r.ok) return await r.json(); throw new Error('HTTP ' + r.status); }
+      catch (e) { if (k >= 4) throw e; await new Promise(s => setTimeout(s, 500 * (k + 1))); }
+    }
+  };
   const seekTo = s => new Promise(res => { if (Math.abs(video.currentTime - s) < 0.001) return res(); const done = () => { video.removeEventListener('seeked', done); res(); }; video.addEventListener('seeked', done); video.currentTime = s; setTimeout(done, 1500); });
   const out2d = document.createElement('canvas'); out2d.width = EW; out2d.height = EH; const octx = out2d.getContext('2d');
   const pixels = new Uint8Array(EW*EH*4), flipped = new Uint8ClampedArray(EW*EH*4);
